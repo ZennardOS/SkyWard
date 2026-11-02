@@ -51,11 +51,59 @@ var (
 	NumbRate    = make(map[string]RateLimiter)
 )
 
+// func RateStoreCleaner(store map[string]RateLimiter, now time.Time) {
+// 	for id, rater := range store {
+// 		if now.After(rater.Reset) {
+// 			delete(store, id)
+// 		}
+// 	}
+// }
+
+func CleanerLoop() {
+	ticker := time.NewTicker(time.Minute)
+
+	defer ticker.Stop()
+
+	for range ticker.C {
+		now := time.Now()
+
+		mutex.Lock()
+
+		for numb, auth := range identy {
+			if now.After(auth.Expires) {
+				delete(identy, numb)
+			}
+		}
+
+		mutex.Unlock()
+
+		rateMutex.Lock()
+
+		stores := []map[string]RateLimiter{NumbRate, PostRate, GetRate, DelRate}
+
+		for _, store := range stores {
+			for id, rater := range store {
+				if now.After(rater.Reset) {
+					delete(store, id)
+				}
+			}
+		}
+
+		rateMutex.Unlock()
+	}
+}
+
 func AllowRequest(store map[string]RateLimiter, key string, limit int, window time.Duration) bool {
 	rateMutex.Lock()
 	defer rateMutex.Unlock()
 
 	now := time.Now()
+
+	for id, rater := range store {
+		if now.After(rater.Reset) {
+			delete(store, id)
+		}
+	}
 
 	rater, exists := store[key]
 
@@ -89,12 +137,24 @@ func clientIP(r *http.Request) string {
 }
 
 func main() {
+	go CleanerLoop()
+
 	http.HandleFunc("/packets", packetsHandler)
 	http.HandleFunc("/packets/", packetHandler)
 	http.HandleFunc("/auth/verification", HandlerAuth)
+
+	server := &http.Server{
+		Addr:              ":8080",
+		Handler:           nil,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		IdleTimeout:       30 * time.Second,
+	}
+
 	log.Println("Sky relay listening on :8080")
 
-	if err := http.ListenAndServe(":8080", nil); err != nil {
+	if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatal(err)
 	}
 }
@@ -146,7 +206,7 @@ func HandlerAuth(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if len(identy) > MaxNumbers {
+	if len(identy) >= MaxNumbers {
 		mutex.Unlock()
 
 		http.Error(w, "Too large active numbers", http.StatusTooManyRequests)
@@ -385,11 +445,6 @@ func handleGetPackets(w http.ResponseWriter, r *http.Request) {
 	if !AllowRequest(GetRate, accountID, 60, time.Minute) {
 		http.Error(w, "too many requests", http.StatusTooManyRequests)
 
-		return
-	}
-
-	if accountID == "" {
-		http.Error(w, "account_id required", http.StatusBadRequest)
 		return
 	}
 
