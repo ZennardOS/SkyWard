@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -10,8 +11,11 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
+	"os/signal"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -37,6 +41,7 @@ const (
 	PacketSize        = 256 * 1024 // 256 KB
 	PacketsPerAccount = 1000
 	MaxNumbers        = 10000
+	MaxHeader         = 16 * 1024
 )
 
 var (
@@ -59,37 +64,44 @@ var (
 // 	}
 // }
 
-func CleanerLoop() {
+func CleanerLoop(ctx context.Context) {
 	ticker := time.NewTicker(time.Minute)
 
 	defer ticker.Stop()
 
-	for range ticker.C {
-		now := time.Now()
+	for {
+		select {
+		case <-ticker.C:
+			now := time.Now()
 
-		mutex.Lock()
+			mutex.Lock()
 
-		for numb, auth := range identy {
-			if now.After(auth.Expires) {
-				delete(identy, numb)
-			}
-		}
-
-		mutex.Unlock()
-
-		rateMutex.Lock()
-
-		stores := []map[string]RateLimiter{NumbRate, PostRate, GetRate, DelRate}
-
-		for _, store := range stores {
-			for id, rater := range store {
-				if now.After(rater.Reset) {
-					delete(store, id)
+			for numb, auth := range identy {
+				if now.After(auth.Expires) {
+					delete(identy, numb)
 				}
 			}
-		}
 
-		rateMutex.Unlock()
+			mutex.Unlock()
+
+			rateMutex.Lock()
+
+			stores := []map[string]RateLimiter{NumbRate, PostRate, GetRate, DelRate}
+
+			for _, store := range stores {
+				for id, rater := range store {
+					if now.After(rater.Reset) {
+						delete(store, id)
+					}
+				}
+			}
+
+			rateMutex.Unlock()
+		case <-ctx.Done():
+			log.Println("Clean stop")
+			return
+
+		}
 	}
 }
 
@@ -137,26 +149,63 @@ func clientIP(r *http.Request) string {
 }
 
 func main() {
-	go CleanerLoop()
+	// go CleanerLoop()
 
-	http.HandleFunc("/packets", packetsHandler)
-	http.HandleFunc("/packets/", packetHandler)
-	http.HandleFunc("/auth/verification", HandlerAuth)
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("/packets", packetsHandler)
+	mux.HandleFunc("/packets/", packetHandler)
+	mux.HandleFunc("/auth/verification", HandlerAuth)
+
+	cleanCtx, stopClean := context.WithCancel(context.Background())
+
+	go CleanerLoop(cleanCtx)
 
 	server := &http.Server{
 		Addr:              ":8080",
-		Handler:           nil,
+		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      10 * time.Second,
 		IdleTimeout:       30 * time.Second,
+		MaxHeaderBytes:    MaxHeader,
 	}
 
-	log.Println("Sky relay listening on :8080")
+	serverErrors := make(chan error, 1)
 
-	if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-		log.Fatal(err)
+	go func() {
+		log.Println("Sky relay listening on :8080")
+		serverErrors <- server.ListenAndServe()
+	}()
+
+	signalCtx, stopSignal := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGINT)
+	defer stopSignal()
+
+	select {
+	case <-signalCtx.Done():
+		log.Println("Shutdown signal received!")
+	case err := <-serverErrors:
+		if err != nil && err != http.ErrServerClosed {
+			log.Fatalf("Server error: %v", err)
+		}
+		return
 	}
+
+	stopClean()
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	log.Println("Shutting down server...")
+
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		log.Printf("Shutdown failed: %v", err)
+
+		if closeErr := server.Close(); closeErr != nil {
+			log.Printf("Close failed: %v", closeErr)
+		}
+	}
+
+	log.Println("Sky stopped")
 }
 
 func packetsHandler(w http.ResponseWriter, r *http.Request) {
