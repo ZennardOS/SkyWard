@@ -8,7 +8,117 @@ use ed25519_dalek::Signer;
 use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
+use std::time::Duration;
 use uuid::Uuid;
+
+pub struct RelayClient {
+    client: reqwest::Client,
+    relay_url: String,
+}
+
+impl RelayClient {
+    pub fn new(relay_url: &str) -> Result<Self> {
+        let client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
+
+        Ok(Self {
+            client,
+            relay_url: relay_url.to_string(),
+        })
+    }
+
+    async fn get_number(&self, account: &Account) -> Result<String> {
+        let response = self
+            .client
+            .get(format!("{}/auth/verification", self.relay_url))
+            .query(&[("account_id", account.account_id.as_str())])
+            .send()
+            .await?;
+
+        if !response.status().is_success() {
+            return Err(anyhow!("failed status: {}", response.status()));
+        }
+
+        let response = response.json::<VeResponse>().await?;
+        Ok(response.number)
+    }
+
+    pub async fn send_packet(&self, account: &Account, packet: &TransportPacket) -> Result<()> {
+        let number = self.get_number(account).await?;
+        let sign = sign_relay_auth(account, &number, "/packets", "POST")?;
+
+        let response = self
+            .client
+            .post(format!("{}/packets", self.relay_url))
+            .header("X-Account-ID", &account.account_id)
+            .header("X-Public-Key", &account.public_key)
+            .header("X-Number", &number)
+            .header("X-Signature", &sign)
+            .json(packet)
+            .send()
+            .await?;
+
+        if !response.status().is_success() {
+            return Err(anyhow!(
+                "response status is not success {}",
+                response.status()
+            ));
+        }
+
+        Ok(())
+    }
+
+    pub async fn fetch_packet(&self, account: &Account) -> Result<Vec<TransportPacket>> {
+        let number = self.get_number(account).await?;
+        let sign = sign_relay_auth(account, &number, "/packets", "GET")?;
+
+        let response: reqwest::Response = self
+            .client
+            .get(format!("{}/packets", self.relay_url))
+            .query(&[("account_id", account.account_id.as_str())])
+            .header("X-Public-Key", &account.public_key)
+            .header("X-Number", &number)
+            .header("X-Signature", &sign)
+            .send()
+            .await?;
+
+        if !response.status().is_success() {
+            return Err(anyhow!("relay returned status: {}", response.status()));
+        }
+
+        let packets = response.json::<Vec<TransportPacket>>().await?;
+
+        Ok(packets)
+    }
+
+    pub async fn ack_packet(&self, account: &Account, packet_id: &str) -> Result<()> {
+        let number = self.get_number(account).await?;
+        let path = format!("/packets/{}", packet_id);
+
+        let signature = sign_relay_auth(account, &number, &path, "DELETE")?;
+
+        let url = format!("{}{}", self.relay_url, path);
+
+        let response = self
+            .client
+            .delete(url)
+            .query(&[("account_id", account.account_id.as_str())])
+            .header("X-Public-Key", &account.public_key)
+            .header("X-Number", &number)
+            .header("X-Signature", &signature)
+            .send()
+            .await?;
+
+        if !response.status().is_success() {
+            return Err(anyhow!("relay returned status: {}", response.status()));
+        }
+
+        Ok(())
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TransportPacket {
@@ -125,7 +235,7 @@ pub async fn send_packet(account: &Account, packet: &TransportPacket) -> Result<
 
     if !response.status().is_success() {
         return Err(anyhow!(
-            "responce status is not success {}",
+            "response status is not success {}",
             response.status()
         ));
     }

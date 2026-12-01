@@ -1,4 +1,5 @@
 mod chats;
+mod config;
 mod confirm;
 mod contacts;
 mod cover;
@@ -48,6 +49,10 @@ Commands:
 async fn main() -> Result<()> {
     let pool = storage::connect().await?;
     let account = identity::load_or_create(&pool).await?;
+    let config = config::Config::load();
+    let relay = transport::RelayClient::new(&config.relay_url)?;
+
+    println!("Relay: {}", config.relay_url);
 
     let args: Vec<String> = std::env::args().collect();
 
@@ -196,7 +201,7 @@ async fn main() -> Result<()> {
             };
 
             // let packet_encoded = transport::encode_transport_packet(&packet)?;
-            transport::send_packet(&account, &packet).await?;
+            relay.send_packet(&account, &packet).await?;
             println!("Packet was sended to Sky-relay!");
 
             println!("Packet_id: {}", packet.packet_id);
@@ -262,7 +267,7 @@ async fn main() -> Result<()> {
             transport::transporting_packet(&pool, &account, &packet).await?;
         }
         "fetch" => {
-            let packets = transport::fetch_packet(&account).await?;
+            let packets = relay.fetch_packet(&account).await?;
 
             println!("packets received: {}", packets.len());
 
@@ -271,7 +276,7 @@ async fn main() -> Result<()> {
 
                 match transport::transporting_packet(&pool, &account, &packet).await {
                     Ok(()) => {
-                        transport::ack_packet(&account, &packet_id).await?;
+                        relay.ack_packet(&account, &packet_id).await?;
                         println!("ACK for packet: {}", packet_id);
                     }
 
