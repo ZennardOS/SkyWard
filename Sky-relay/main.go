@@ -151,6 +151,11 @@ func clientIP(r *http.Request) string {
 func main() {
 	// go CleanerLoop()
 
+	listenAddr := os.Getenv("SKY_LISTEN_ADDR")
+	if listenAddr == "" {
+		listenAddr = "127.0.0.1:8080"
+	}
+
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/packets", packetsHandler)
@@ -162,7 +167,7 @@ func main() {
 	go CleanerLoop(cleanCtx)
 
 	server := &http.Server{
-		Addr:              ":8080",
+		Addr:              listenAddr,
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
@@ -174,7 +179,7 @@ func main() {
 	serverErrors := make(chan error, 1)
 
 	go func() {
-		log.Println("Sky relay listening on :8080")
+		log.Printf("Sky relay listening on %s", listenAddr)
 		serverErrors <- server.ListenAndServe()
 	}()
 
