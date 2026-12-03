@@ -264,7 +264,7 @@ async fn main() -> Result<()> {
             let encoded = &args[2];
             let packet = transport::decode_transport_packet(encoded)?;
 
-            transport::transporting_packet(&pool, &account, &packet).await?;
+            transport::transporting_packet(&pool, &account, &packet, &relay).await?;
         }
         "fetch" => {
             let packets = relay.fetch_packet(&account).await?;
@@ -274,7 +274,7 @@ async fn main() -> Result<()> {
             for packet in packets {
                 let packet_id = packet.packet_id.clone();
 
-                match transport::transporting_packet(&pool, &account, &packet).await {
+                match transport::transporting_packet(&pool, &account, &packet, &relay).await {
                     Ok(()) => {
                         relay.ack_packet(&account, &packet_id).await?;
                         println!("ACK for packet: {}", packet_id);
