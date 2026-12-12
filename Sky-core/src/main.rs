@@ -6,6 +6,7 @@ mod cover;
 mod identity;
 mod invites;
 mod messages;
+mod outbox;
 mod storage;
 mod transport;
 
@@ -13,6 +14,7 @@ use anyhow::{Result, anyhow};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ed25519_dalek::ed25519::signature;
 use sqlx::encode;
+use tokio::time::error;
 use uuid::Uuid;
 
 use crate::{cover::encode_cover_message, transport::TransportPacket};
@@ -224,7 +226,11 @@ async fn main() -> Result<()> {
             let plaintext = cover::decrypt_message(&key, &verified.body)?;
             verified.body = plaintext;
 
-            let message = messages::incoming_message_saver(&pool, &account, &verified).await?;
+            let mut tx = pool.begin().await?;
+
+            let message = messages::incoming_message_saver(&mut tx, &account, &verified).await?;
+
+            tx.commit().await?;
             println!("Incoming message: ");
             println!("message_id: {}", message.message_id);
             println!("chat_id: {}", message.chat_id);
@@ -264,7 +270,9 @@ async fn main() -> Result<()> {
             let encoded = &args[2];
             let packet = transport::decode_transport_packet(encoded)?;
 
-            transport::transporting_packet(&pool, &account, &packet, &relay).await?;
+            transport::transporting_packet(&pool, &account, &packet).await?;
+
+            outbox::flush_outbox(&pool, &account, &relay).await?;
         }
         "fetch" => {
             let packets = relay.fetch_packet(&account).await?;
@@ -274,17 +282,23 @@ async fn main() -> Result<()> {
             for packet in packets {
                 let packet_id = packet.packet_id.clone();
 
-                match transport::transporting_packet(&pool, &account, &packet, &relay).await {
-                    Ok(()) => {
-                        relay.ack_packet(&account, &packet_id).await?;
-                        println!("ACK for packet: {}", packet_id);
-                    }
+                match transport::transporting_packet(&pool, &account, &packet).await {
+                    Ok(()) => match relay.ack_packet(&account, &packet_id).await {
+                        Ok(()) => {
+                            println!("ACK for packet: {}", packet_id);
+                        }
+                        Err(error) => {
+                            eprintln!("ACK failed: {} | {}", packet_id, error);
+                        }
+                    },
 
                     Err(error) => {
                         eprintln!("Packet {} failed with: {}", packet_id, error);
                     }
                 }
             }
+
+            outbox::flush_outbox(&pool, &account, &relay).await?;
         }
         "apply-confirm" => {
             if args.len() < 3 {

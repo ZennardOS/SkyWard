@@ -42,18 +42,22 @@ const (
 	PacketsPerAccount = 1000
 	MaxNumbers        = 10000
 	MaxHeader         = 16 * 1024
+
+	MaxStorageBytes = 32 * 1024 * 1024
+	MaxTotalPackets = 4096
 )
 
 var (
-	mutex       sync.Mutex
-	rateMutex   sync.Mutex
-	packets     = make(map[string][]TransportPacket)
-	identy      = make(map[string]Auth)
-	packetIndex = make(map[string]TransportPacket)
-	PostRate    = make(map[string]RateLimiter)
-	GetRate     = make(map[string]RateLimiter)
-	DelRate     = make(map[string]RateLimiter)
-	NumbRate    = make(map[string]RateLimiter)
+	mutex        sync.Mutex
+	rateMutex    sync.Mutex
+	packets      = make(map[string][]TransportPacket)
+	identy       = make(map[string]Auth)
+	packetIndex  = make(map[string]TransportPacket)
+	PostRate     = make(map[string]RateLimiter)
+	GetRate      = make(map[string]RateLimiter)
+	DelRate      = make(map[string]RateLimiter)
+	NumbRate     = make(map[string]RateLimiter)
+	StorageBytes int64
 )
 
 // func RateStoreCleaner(store map[string]RateLimiter, now time.Time) {
@@ -63,6 +67,21 @@ var (
 // 		}
 // 	}
 // }
+
+func packetSize(packet TransportPacket) int64 {
+	return int64(len(packet.PacketID) + len(packet.ReceiverAccountID) + len(packet.PacketType) + len(packet.Payload) + 1)
+}
+
+func removePacket(packetID string) {
+	packet, exists := packetIndex[packetID]
+
+	if !exists {
+		return
+	}
+
+	StorageBytes -= packetSize(packet)
+	delete(packetIndex, packetID)
+}
 
 func CleanerLoop(ctx context.Context) {
 	ticker := time.NewTicker(time.Minute)
@@ -399,7 +418,8 @@ func packetHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	delete(packetIndex, packetID)
+	// delete(packetIndex, packetID)
+	removePacket(packetID)
 
 	if len(filtered) == 0 {
 		delete(packets, accountID)
@@ -472,8 +492,18 @@ func handlePostPacket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	size := packetSize(packet)
+
+	if len(packetIndex) >= MaxTotalPackets || StorageBytes+size >= MaxStorageBytes {
+		http.Error(w, "relay storage is full", http.StatusServiceUnavailable)
+
+		return
+	}
+
 	packets[packet.ReceiverAccountID] = append(queue, packet)
 	packetIndex[packet.PacketID] = packet
+
+	StorageBytes += size
 
 	w.WriteHeader(http.StatusCreated)
 }

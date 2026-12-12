@@ -1,11 +1,13 @@
-use anyhow::{Ok, Result, anyhow};
-use chrono::Utc;
-use sqlx::SqlitePool;
-use uuid::Uuid;
+use std::f32::consts::E;
 
 use crate::chats::Chat;
 use crate::cover::CoverMessage;
 use crate::identity::Account;
+use anyhow::{Ok, Result, anyhow};
+use chrono::Utc;
+use sqlx::SqlitePool;
+use sqlx::{Sqlite, Transaction};
+use uuid::Uuid;
 
 #[derive(Debug)]
 pub struct Message {
@@ -71,7 +73,7 @@ pub async fn get_incoming_messages_by_id(
 }
 
 pub async fn incoming_message_saver(
-    pool: &SqlitePool,
+    tx: &mut Transaction<'_, Sqlite>,
     account: &Account,
     cover_message: &CoverMessage,
 ) -> Result<Message> {
@@ -94,7 +96,7 @@ pub async fn incoming_message_saver(
     )
     .bind(&account.account_id)
     .bind(&cover_message.sender_account_id)
-    .fetch_one(pool)
+    .fetch_one(&mut **tx)
     .await
     .map(|line| Chat {
         chat_id: line.0,
@@ -116,7 +118,7 @@ pub async fn incoming_message_saver(
     )
     .bind(&cover_message.message_id)
     .bind(&account.account_id)
-    .fetch_one(pool)
+    .fetch_one(&mut **tx)
     .await?;
 
     if already_exists {
@@ -153,7 +155,7 @@ pub async fn incoming_message_saver(
         )
         .bind(&cover_message.message_id)
         .bind(&account.account_id)
-        .fetch_one(pool)
+        .fetch_one(&mut **tx)
         .await?;
 
         let message = Message {
@@ -166,7 +168,15 @@ pub async fn incoming_message_saver(
             delivery_state: existing.6,
             created_date: existing.7,
         };
-
+        if message.direction != "incoming" {
+            return Err(anyhow!("message has invalid direction!"));
+        }
+        if message.chat_id != chat.chat_id {
+            return Err(anyhow!("message has diff chat_id!"));
+        }
+        if message.created_date != cover_message.created_date {
+            return Err(anyhow!("message has diff date!"));
+        }
         if message.peer_account_id != cover_message.sender_account_id {
             return Err(anyhow!("message_id doesn't match with sender!"));
         }
@@ -199,7 +209,7 @@ pub async fn incoming_message_saver(
     .bind(&cover_message.sender_account_id)
     .bind(&cover_message.body)
     .bind(&cover_message.created_date)
-    .execute(pool)
+    .execute(&mut **tx)
     .await?;
 
     sqlx::query(
@@ -211,8 +221,8 @@ pub async fn incoming_message_saver(
     )
     .bind(&cover_message.created_date)
     .bind(&account.account_id)
-    .bind(&cover_message.chat_id)
-    .execute(pool)
+    .bind(&chat.chat_id)
+    .execute(&mut **tx)
     .await?;
 
     Ok(Message {

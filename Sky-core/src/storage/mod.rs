@@ -79,5 +79,18 @@ pub async fn connect() -> Result<SqlitePool> {
     .execute(&pool)
     .await?;
 
+    sqlx::query(
+        r#"
+        CREATE TABLE IF NOT EXISTS delivery_outbox (
+            account_id TEXT NOT NULL,
+            message_id TEXT NOT NULL,
+            packet_json TEXT NOT NULL,
+            PRIMARY KEY (account_id, message_id)
+        )
+        "#,
+    )
+    .execute(&pool)
+    .await?;
+
     Ok(pool)
 }

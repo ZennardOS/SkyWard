@@ -2,6 +2,7 @@ use crate::confirm;
 use crate::cover;
 use crate::identity::{self, Account};
 use crate::messages;
+use crate::outbox;
 use anyhow::{Result, anyhow};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ed25519_dalek::Signer;
@@ -146,7 +147,6 @@ pub async fn transporting_packet(
     pool: &SqlitePool,
     account: &Account,
     packet: &TransportPacket,
-    relay: &RelayClient,
 ) -> Result<()> {
     if packet.receiver_account_id != account.account_id {
         return Err(anyhow!("transport packet is addressed to another account!"));
@@ -163,12 +163,8 @@ pub async fn transporting_packet(
             let key = identity::get_message_key(&shared)?;
             let plaintext = cover::decrypt_message(&key, &verified.body)?;
             verified.body = plaintext;
-            let message = messages::incoming_message_saver(pool, account, &verified).await?;
-
-            println!("Type: Incoming message");
-            println!("message_id: {}", message.message_id);
-            println!("from: {}", message.peer_account_id);
-            println!("body: {}", message.body);
+            let mut tx = pool.begin().await?;
+            let message = messages::incoming_message_saver(&mut tx, account, &verified).await?;
 
             let delivery = confirm::get_deliver_confirm(&message, account);
             let signed_delivery = confirm::sign_delivery_confirm(&delivery, account)?;
@@ -182,12 +178,21 @@ pub async fn transporting_packet(
                 payload: encoded_delivery,
             };
 
-            relay.send_packet(account, &delivery_packet).await?;
+            outbox::enqueue(
+                &mut tx,
+                &account.account_id,
+                &message.message_id,
+                &delivery_packet,
+            )
+            .await?;
 
-            println!(
-                "Delivery confirm was sended message with id: {}",
-                delivery_packet.packet_id
-            );
+            tx.commit().await?;
+            println!("Type: Incoming message");
+            println!("message_id: {}", message.message_id);
+            println!("from: {}", message.peer_account_id);
+            println!("body: {}", message.body);
+
+            println!("Delivery confirm queued: {}", delivery_packet.packet_id);
 
             Ok(())
         }

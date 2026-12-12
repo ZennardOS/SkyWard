@@ -1,15 +1,17 @@
+use base64::engine::general_purpose::STANDARD;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::Utc;
-use base64::engine::general_purpose::STANDARD;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
 
 use anyhow::{Result, anyhow};
 use sqlx::SqlitePool;
 
-use crate::{contacts::get_public_key, identity::{Account, get_account_id}, messages::Message};
-
-
+use crate::{
+    contacts::get_public_key,
+    identity::{Account, get_account_id},
+    messages::Message,
+};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DeliveryConfirm {
@@ -48,12 +50,28 @@ pub fn decode_signed_delivery_confirm(encoded: &str) -> Result<SignedDeliveryCon
     Ok(payload)
 }
 
-pub async fn apply_delivery_confirm(pool: &SqlitePool, account: &Account, delivery: &DeliveryConfirm) -> Result<Message> {
+pub async fn apply_delivery_confirm(
+    pool: &SqlitePool,
+    account: &Account,
+    delivery: &DeliveryConfirm,
+) -> Result<Message> {
     if account.account_id != delivery.receiver_account_id {
         return Err(anyhow!("Confirm message is addressed to another account!"));
     }
 
-    let message = sqlx::query_as::<_, (String, String, String, String, String, String, String, String)>(
+    let message = sqlx::query_as::<
+        _,
+        (
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+        ),
+    >(
         r#"
             SELECT
                 message_id,
@@ -67,7 +85,12 @@ pub async fn apply_delivery_confirm(pool: &SqlitePool, account: &Account, delive
             FROM messages
             WHERE account_id = ? AND message_id = ?
 "#,
-    ).bind(&account.account_id).bind(&delivery.message_id).fetch_one(pool).await.map(|line| Message {
+    )
+    .bind(&account.account_id)
+    .bind(&delivery.message_id)
+    .fetch_one(pool)
+    .await
+    .map(|line| Message {
         message_id: line.0,
         chat_id: line.1,
         account_id: line.2,
@@ -98,7 +121,19 @@ pub async fn apply_delivery_confirm(pool: &SqlitePool, account: &Account, delive
         return Err(anyhow!("message is not updated!"));
     }
 
-    let delivered_message = sqlx::query_as::<_, (String, String, String, String, String, String, String, String)>(
+    let delivered_message = sqlx::query_as::<
+        _,
+        (
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+        ),
+    >(
         r#"
         SELECT
                 message_id,
@@ -112,7 +147,12 @@ pub async fn apply_delivery_confirm(pool: &SqlitePool, account: &Account, delive
             FROM messages
             WHERE account_id = ? AND message_id = ?
 "#,
-    ).bind(&account.account_id).bind(&delivery.message_id).fetch_one(pool).await.map(|line| Message {
+    )
+    .bind(&account.account_id)
+    .bind(&delivery.message_id)
+    .fetch_one(pool)
+    .await
+    .map(|line| Message {
         message_id: line.0,
         chat_id: line.1,
         account_id: line.2,
@@ -130,13 +170,18 @@ pub async fn apply_delivery_confirm(pool: &SqlitePool, account: &Account, delive
     }
 }
 
-pub async fn verify_signed_delivery_confirm(pool: &SqlitePool, signed_delivery: &SignedDeliveryConfirm, account: &Account) -> Result<DeliveryConfirm> {
+pub async fn verify_signed_delivery_confirm(
+    pool: &SqlitePool,
+    signed_delivery: &SignedDeliveryConfirm,
+    account: &Account,
+) -> Result<DeliveryConfirm> {
     let decoded_signed_delivery = decode_delivery_confirm(&signed_delivery.delivery)?;
     if decoded_signed_delivery.receiver_account_id != account.account_id {
         return Err(anyhow!("Confirm message is addressed to another account!"));
     }
 
-    let saved_public_key = get_public_key(pool, account, &decoded_signed_delivery.sender_account_id).await?;
+    let saved_public_key =
+        get_public_key(pool, account, &decoded_signed_delivery.sender_account_id).await?;
     let public_key_bytes = STANDARD.decode(&saved_public_key)?;
     let expected_id = get_account_id(&public_key_bytes);
 
@@ -144,25 +189,35 @@ pub async fn verify_signed_delivery_confirm(pool: &SqlitePool, signed_delivery: 
         return Err(anyhow!("sender id doesn't match with "));
     }
 
-    let public_key_arr: [u8; 32] = public_key_bytes.try_into().map_err(|_| anyhow!("public key lenght is incorrect!"))?;
+    let public_key_arr: [u8; 32] = public_key_bytes
+        .try_into()
+        .map_err(|_| anyhow!("public key lenght is incorrect!"))?;
     let public_key = VerifyingKey::from_bytes(&public_key_arr)?;
     let sign_bytes = STANDARD.decode(&signed_delivery.sign)?;
-    let sign_arr: [u8; 64] = sign_bytes.try_into().map_err(|_| anyhow!("signature lenght is incorrect"))?;
+    let sign_arr: [u8; 64] = sign_bytes
+        .try_into()
+        .map_err(|_| anyhow!("signature lenght is incorrect"))?;
 
     let signature = Signature::from_bytes(&sign_arr);
-    public_key.verify(signed_delivery.delivery.as_bytes(), &signature).map_err(|err| anyhow!("signature verification is failed: {err}"))?;
+    public_key
+        .verify(signed_delivery.delivery.as_bytes(), &signature)
+        .map_err(|err| anyhow!("signature verification is failed: {err}"))?;
 
     Ok(decoded_signed_delivery)
 }
 
-pub fn sign_delivery_confirm(deliver: &DeliveryConfirm, account: &Account) -> Result<SignedDeliveryConfirm> {
+pub fn sign_delivery_confirm(
+    deliver: &DeliveryConfirm,
+    account: &Account,
+) -> Result<SignedDeliveryConfirm> {
     let encoded = encode_delivery_confirm(deliver)?;
     let private_key_bytes = STANDARD.decode(&account.private_key)?;
-    let private_key_arr: [u8; 32] = private_key_bytes.try_into().map_err(|_| anyhow!("private key lenght is incorrect"))?;
+    let private_key_arr: [u8; 32] = private_key_bytes
+        .try_into()
+        .map_err(|_| anyhow!("private key lenght is incorrect"))?;
 
     let secret_key = SigningKey::from_bytes(&private_key_arr);
     let signature: Signature = secret_key.sign(encoded.as_bytes());
-
 
     Ok(SignedDeliveryConfirm {
         delivery: encoded,
