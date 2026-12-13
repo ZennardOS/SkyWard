@@ -45,6 +45,8 @@ const (
 
 	MaxStorageBytes = 32 * 1024 * 1024
 	MaxTotalPackets = 4096
+
+	PacketTTL = 24 * time.Hour
 )
 
 var (
@@ -57,6 +59,7 @@ var (
 	GetRate      = make(map[string]RateLimiter)
 	DelRate      = make(map[string]RateLimiter)
 	NumbRate     = make(map[string]RateLimiter)
+	packetExp    = make(map[string]time.Time)
 	StorageBytes int64
 )
 
@@ -81,6 +84,7 @@ func removePacket(packetID string) {
 
 	StorageBytes -= packetSize(packet)
 	delete(packetIndex, packetID)
+	delete(packetExp, packetID)
 }
 
 func CleanerLoop(ctx context.Context) {
@@ -116,12 +120,53 @@ func CleanerLoop(ctx context.Context) {
 			}
 
 			rateMutex.Unlock()
+
+			CleanerExpiredPackets(now)
+
 		case <-ctx.Done():
 			log.Println("Clean stop")
 			return
 
 		}
 	}
+}
+
+func CleanExp(accountID string, now time.Time) {
+	queue := packets[accountID]
+	filtered := queue[:0]
+
+	for _, packet := range queue {
+		expires, exists := packetExp[packet.PacketID]
+
+		if exists && !now.Before(expires) {
+			removePacket(packet.PacketID)
+
+			log.Printf("Packet expired: %s", packet.PacketID)
+
+			continue
+		}
+
+		filtered = append(filtered, packet)
+	}
+
+	clear(queue[len(filtered):])
+
+	if len(filtered) == 0 {
+		delete(packets, accountID)
+	} else {
+		packets[accountID] = filtered
+	}
+
+}
+
+func CleanerExpiredPackets(now time.Time) {
+	mutex.Lock()
+	defer mutex.Unlock()
+
+	for accountID := range packets {
+		CleanExp(accountID, now)
+	}
+
 }
 
 func AllowRequest(store map[string]RateLimiter, key string, limit int, window time.Duration) bool {
@@ -475,6 +520,16 @@ func handlePostPacket(w http.ResponseWriter, r *http.Request) {
 	}
 	mutex.Lock()
 	defer mutex.Unlock()
+
+	now := time.Now()
+
+	if existing, exists := packetIndex[packet.PacketID]; exists {
+		if expires, ok := packetExp[packet.PacketID]; ok && !now.Before(expires) {
+			CleanExp(existing.ReceiverAccountID, now)
+		}
+	}
+	CleanExp(packet.ReceiverAccountID, now)
+
 	if existing, exists := packetIndex[packet.PacketID]; exists {
 		if existing == packet {
 			w.WriteHeader(http.StatusOK)
@@ -494,7 +549,7 @@ func handlePostPacket(w http.ResponseWriter, r *http.Request) {
 
 	size := packetSize(packet)
 
-	if len(packetIndex) >= MaxTotalPackets || StorageBytes+size >= MaxStorageBytes {
+	if len(packetIndex) >= MaxTotalPackets || StorageBytes+size > MaxStorageBytes {
 		http.Error(w, "relay storage is full", http.StatusServiceUnavailable)
 
 		return
@@ -504,6 +559,8 @@ func handlePostPacket(w http.ResponseWriter, r *http.Request) {
 	packetIndex[packet.PacketID] = packet
 
 	StorageBytes += size
+
+	packetExp[packet.PacketID] = now.Add(PacketTTL)
 
 	w.WriteHeader(http.StatusCreated)
 }
@@ -534,12 +591,14 @@ func handleGetPackets(w http.ResponseWriter, r *http.Request) {
 
 	mutex.Lock()
 
-	packet := packets[accountID]
+	CleanExp(accountID, time.Now())
+
+	packet := append([]TransportPacket{}, packets[accountID]...)
 
 	mutex.Unlock()
-	if packet == nil {
-		packet = []TransportPacket{}
-	}
+	// if packet == nil {
+	// 	packet = []TransportPacket{}
+	// }
 
 	w.Header().Set("Content-Type", "application/json")
 
