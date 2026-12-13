@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -47,6 +48,9 @@ const (
 	MaxTotalPackets = 4096
 
 	PacketTTL = 24 * time.Hour
+
+	MaxBatchPackets = 32
+	MaxBatchBytes   = 2 * 1024 * 1024
 )
 
 var (
@@ -167,6 +171,40 @@ func CleanerExpiredPackets(now time.Time) {
 		CleanExp(accountID, now)
 	}
 
+}
+
+func encodePacketBatch(batch []TransportPacket) ([]byte, error) {
+	var resp bytes.Buffer
+
+	resp.WriteByte('[')
+
+	for i, packet := range batch {
+		encoded, err := json.Marshal(packet)
+		if err != nil {
+			return nil, err
+		}
+
+		size := resp.Len() + len(encoded) + 1
+		if i > 0 {
+			size++
+		}
+
+		if size > MaxBatchBytes {
+			if i == 0 {
+				return nil, fmt.Errorf("packet exceeds batch size limit")
+			}
+			break
+		}
+
+		if i > 0 {
+			resp.WriteByte(',')
+		}
+
+		resp.Write(encoded)
+	}
+
+	resp.WriteByte(']')
+	return resp.Bytes(), nil
 }
 
 func AllowRequest(store map[string]RateLimiter, key string, limit int, window time.Duration) bool {
@@ -593,18 +631,29 @@ func handleGetPackets(w http.ResponseWriter, r *http.Request) {
 
 	CleanExp(accountID, time.Now())
 
-	packet := append([]TransportPacket{}, packets[accountID]...)
+	queue := packets[accountID]
+	count := min(len(queue), MaxBatchPackets)
+
+	batch := append([]TransportPacket{}, queue[:count]...)
 
 	mutex.Unlock()
+
+	responce, err := encodePacketBatch(batch)
+	if err != nil {
+		log.Printf("Failed to encode batch: %v", err)
+
+		http.Error(w, "failed to encode responce", http.StatusInternalServerError)
+
+		return
+	}
 	// if packet == nil {
 	// 	packet = []TransportPacket{}
 	// }
 
 	w.Header().Set("Content-Type", "application/json")
 
-	if err := json.NewEncoder(w).Encode(packet); err != nil {
-		http.Error(w, "failed to encode responce", http.StatusInternalServerError)
-		return
+	if _, err := w.Write(responce); err != nil {
+		log.Printf("Failed to write response: %v", err)
 	}
 
 }
