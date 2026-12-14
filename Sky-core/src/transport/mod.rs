@@ -8,6 +8,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use ed25519_dalek::Signer;
 use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
 use std::time::Duration;
 use uuid::Uuid;
@@ -49,7 +50,8 @@ impl RelayClient {
 
     pub async fn send_packet(&self, account: &Account, packet: &TransportPacket) -> Result<()> {
         let number = self.get_number(account).await?;
-        let sign = sign_relay_auth(account, &number, "/packets", "POST")?;
+        let body = serde_json::to_vec(packet)?;
+        let sign = sign_relay_auth(account, &number, "/packets", "POST", &body)?;
 
         let response = self
             .client
@@ -58,7 +60,8 @@ impl RelayClient {
             .header("X-Public-Key", &account.public_key)
             .header("X-Number", &number)
             .header("X-Signature", &sign)
-            .json(packet)
+            .header("Content-Type", "application/json")
+            .body(body)
             .send()
             .await?;
 
@@ -74,7 +77,7 @@ impl RelayClient {
 
     pub async fn fetch_packet(&self, account: &Account) -> Result<Vec<TransportPacket>> {
         let number = self.get_number(account).await?;
-        let sign = sign_relay_auth(account, &number, "/packets", "GET")?;
+        let sign = sign_relay_auth(account, &number, "/packets", "GET", &[])?;
 
         let response: reqwest::Response = self
             .client
@@ -99,7 +102,7 @@ impl RelayClient {
         let number = self.get_number(account).await?;
         let path = format!("/packets/{}", packet_id);
 
-        let signature = sign_relay_auth(account, &number, &path, "DELETE")?;
+        let signature = sign_relay_auth(account, &number, &path, "DELETE", &[])?;
 
         let url = format!("{}{}", self.relay_url, path);
 
@@ -210,7 +213,13 @@ pub async fn transporting_packet(
     }
 }
 
-fn sign_relay_auth(account: &Account, number: &str, path: &str, method: &str) -> Result<String> {
+fn sign_relay_auth(
+    account: &Account,
+    number: &str,
+    path: &str,
+    method: &str,
+    body: &[u8],
+) -> Result<String> {
     let private_key_bytes = STANDARD.decode(&account.private_key)?;
     let private_key_array: [u8; 32] = private_key_bytes
         .try_into()
@@ -218,7 +227,12 @@ fn sign_relay_auth(account: &Account, number: &str, path: &str, method: &str) ->
 
     let private_key = SigningKey::from_bytes(&private_key_array);
 
-    let auth_message = format!("sky-relay-auth-v1\n{}\n{}\n{}", number, method, path);
+    let body_hash = Sha256::digest(body);
+
+    let auth_message = format!(
+        "sky-relay-auth-v2\n{}\n{}\n{}\n{}\n{:x}",
+        number, method, path, account.account_id, body_hash
+    );
     let signature = private_key.sign(auth_message.as_bytes());
 
     Ok(STANDARD.encode(signature.to_bytes()))

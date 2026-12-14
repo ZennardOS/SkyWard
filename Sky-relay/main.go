@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -391,7 +392,7 @@ func HandlerAuth(w http.ResponseWriter, r *http.Request) {
 
 }
 
-func authorize(accountID string, publicKey string, number string, signature string, r *http.Request) error {
+func authorize(accountID string, publicKey string, number string, signature string, r *http.Request, body []byte) error {
 	mutex.Lock()
 	auth, exists := identy[number]
 	if exists {
@@ -436,7 +437,8 @@ func authorize(accountID string, publicKey string, number string, signature stri
 		return fmt.Errorf("invalid signature size!")
 	}
 
-	authMessage := fmt.Sprintf("sky-relay-auth-v1\n%s\n%s\n%s", number, r.Method, r.URL.Path)
+	bodyHash := sha256.Sum256(body)
+	authMessage := fmt.Sprintf("sky-relay-auth-v2\n%s\n%s\n%s\n%s\n%x", number, r.Method, r.URL.Path, accountID, bodyHash)
 
 	if !ed25519.Verify(ed25519.PublicKey(publicKeyBytes), []byte(authMessage), signBytes) {
 		return fmt.Errorf("invalid signature!")
@@ -464,7 +466,7 @@ func packetHandler(w http.ResponseWriter, r *http.Request) {
 	number := r.Header.Get("X-Number")
 	sign := r.Header.Get("X-Signature")
 
-	if err := authorize(accountID, publicKey, number, sign, r); err != nil {
+	if err := authorize(accountID, publicKey, number, sign, r, nil); err != nil {
 		log.Println("DELETE auth failed: ", err)
 
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -519,7 +521,17 @@ func handlePostPacket(w http.ResponseWriter, r *http.Request) {
 	numb := r.Header.Get("X-Number")
 	sign := r.Header.Get("X-Signature")
 
-	if err := authorize(accountID, publicKey, numb, sign, r); err != nil {
+	r.Body = http.MaxBytesReader(w, r.Body, PacketSize)
+
+	body, err := io.ReadAll(r.Body)
+
+	if err != nil {
+		http.Error(w, "invalid or too large body", http.StatusBadRequest)
+
+		return
+	}
+
+	if err := authorize(accountID, publicKey, numb, sign, r, body); err != nil {
 		log.Println("POST auth failed: ", err)
 
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -533,12 +545,10 @@ func handlePostPacket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, PacketSize)
-
 	var packet TransportPacket
 
-	if err := json.NewDecoder(r.Body).Decode(&packet); err != nil {
-		http.Error(w, "invalid json or too large packet", http.StatusBadRequest)
+	if err := json.Unmarshal(body, &packet); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
 		return
 	}
 
@@ -615,7 +625,7 @@ func handleGetPackets(w http.ResponseWriter, r *http.Request) {
 	numb := r.Header.Get("X-Number")
 	sign := r.Header.Get("X-Signature")
 
-	if err := authorize(accountID, publicKey, numb, sign, r); err != nil {
+	if err := authorize(accountID, publicKey, numb, sign, r, nil); err != nil {
 		log.Println("auth is failed: ", err)
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
