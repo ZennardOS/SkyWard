@@ -52,6 +52,8 @@ const (
 
 	MaxBatchPackets = 32
 	MaxBatchBytes   = 2 * 1024 * 1024
+
+	MaxRateEntry = 4096
 )
 
 var (
@@ -118,7 +120,7 @@ func CleanerLoop(ctx context.Context) {
 
 			for _, store := range stores {
 				for id, rater := range store {
-					if now.After(rater.Reset) {
+					if !now.Before(rater.Reset) {
 						delete(store, id)
 					}
 				}
@@ -214,20 +216,26 @@ func AllowRequest(store map[string]RateLimiter, key string, limit int, window ti
 
 	now := time.Now()
 
-	for id, rater := range store {
-		if now.After(rater.Reset) {
-			delete(store, id)
-		}
-	}
+	// for id, rater := range store {
+	// 	if now.After(rater.Reset) {
+	// 		delete(store, id)
+	// 	}
+	// }
 
 	rater, exists := store[key]
 
-	if !exists || now.After(rater.Reset) {
-		store[key] = RateLimiter{
-			Count: 1,
-			Reset: now.Add(window),
+	if !exists {
+		if len(store) > MaxRateEntry {
+			return false
 		}
 
+		store[key] = RateLimiter{Count: 1, Reset: now.Add(window)}
+
+		return true
+	}
+
+	if !now.Before(rater.Reset) {
+		store[key] = RateLimiter{Count: 1, Reset: now.Add(window)}
 		return true
 	}
 
