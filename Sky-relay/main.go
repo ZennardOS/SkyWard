@@ -54,6 +54,8 @@ const (
 	MaxBatchBytes   = 2 * 1024 * 1024
 
 	MaxRateEntry = 4096
+
+	MaxConcurrReq = 16
 )
 
 var (
@@ -92,6 +94,25 @@ func removePacket(packetID string) {
 	StorageBytes -= packetSize(packet)
 	delete(packetIndex, packetID)
 	delete(packetExp, packetID)
+}
+
+func limitConcurrRequests(next http.Handler) http.Handler {
+	sem := make(chan struct{}, MaxConcurrReq)
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case sem <- struct{}{}:
+			defer func() {
+				<-sem
+			}()
+
+			next.ServeHTTP(w, r)
+		default:
+			w.Header().Set("Retru after", "1")
+			http.Error(w, "Server is busy", http.StatusServiceUnavailable)
+
+		}
+	})
 }
 
 func CleanerLoop(ctx context.Context) {
@@ -279,7 +300,7 @@ func main() {
 
 	server := &http.Server{
 		Addr:              listenAddr,
-		Handler:           mux,
+		Handler:           limitConcurrRequests(mux),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      10 * time.Second,
