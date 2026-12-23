@@ -315,7 +315,7 @@ func main() {
 		serverErrors <- server.ListenAndServe()
 	}()
 
-	signalCtx, stopSignal := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGINT)
+	signalCtx, stopSignal := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignal()
 
 	select {
