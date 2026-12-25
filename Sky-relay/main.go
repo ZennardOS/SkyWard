@@ -277,6 +277,16 @@ func clientIP(r *http.Request) string {
 		return r.RemoteAddr
 	}
 
+	peerIP := net.ParseIP(host)
+
+	if peerIP != nil && peerIP.IsLoopback() {
+		forwardedIP := net.ParseIP(r.Header.Get("X-Sky-Client-IP"))
+
+		if forwardedIP != nil {
+			return forwardedIP.String()
+		}
+	}
+
 	return host
 }
 
