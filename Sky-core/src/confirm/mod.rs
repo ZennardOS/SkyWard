@@ -5,8 +5,9 @@ use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
 
 use anyhow::{Result, anyhow};
-use sqlx::SqlitePool;
+use sqlx::{Sqlite, SqlitePool, Transaction};
 
+use crate::outbox;
 use crate::{
     contacts::get_public_key,
     identity::{Account, get_account_id},
@@ -51,7 +52,7 @@ pub fn decode_signed_delivery_confirm(encoded: &str) -> Result<SignedDeliveryCon
 }
 
 pub async fn apply_delivery_confirm(
-    pool: &SqlitePool,
+    tx: &mut Transaction<'_, Sqlite>,
     account: &Account,
     delivery: &DeliveryConfirm,
 ) -> Result<Message> {
@@ -88,7 +89,7 @@ pub async fn apply_delivery_confirm(
     )
     .bind(&account.account_id)
     .bind(&delivery.message_id)
-    .fetch_one(pool)
+    .fetch_one(&mut **tx)
     .await
     .map(|line| Message {
         message_id: line.0,
@@ -115,7 +116,7 @@ pub async fn apply_delivery_confirm(
             SET delivery_state = 'delivered'
             WHERE message_id = ? AND account_id = ? AND peer_account_id = ? AND direction = 'outgoing'
 "#,
-    ).bind(&delivery.message_id).bind(&account.account_id).bind(&delivery.sender_account_id).execute(pool).await?;
+    ).bind(&delivery.message_id).bind(&account.account_id).bind(&delivery.sender_account_id).execute(&mut **tx).await?;
 
     if update_status.rows_affected() != 1 {
         return Err(anyhow!("message is not updated!"));
@@ -150,7 +151,7 @@ pub async fn apply_delivery_confirm(
     )
     .bind(&account.account_id)
     .bind(&delivery.message_id)
-    .fetch_one(pool)
+    .fetch_one(&mut **tx)
     .await
     .map(|line| Message {
         message_id: line.0,
@@ -164,6 +165,13 @@ pub async fn apply_delivery_confirm(
     })?;
 
     if delivered_message.delivery_state == "delivered" {
+        outbox::remove(
+            tx,
+            &account.account_id,
+            &delivered_message.message_id,
+            "message",
+        )
+        .await?;
         return Ok(delivered_message);
     } else {
         return Err(anyhow!("message is not delivered!"));

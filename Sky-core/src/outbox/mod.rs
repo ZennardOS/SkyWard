@@ -142,14 +142,14 @@ pub async fn flush_outgoing(
 }
 
 pub async fn remove(
-    pool: &SqlitePool,
+    tx: &mut Transaction<'_, Sqlite>,
     account_id: &str,
     message_id: &str,
     packet_type: &str,
 ) -> Result<()> {
     sqlx::query(
         "
-            DELETE FROM delivery_outbox
+            DELETE FROM outbox
             WHERE account_id = ? AND packet_type = ?
             AND message_id = ?
         ",
@@ -157,7 +157,7 @@ pub async fn remove(
     .bind(account_id)
     .bind(packet_type)
     .bind(message_id)
-    .execute(pool)
+    .execute(&mut **tx)
     .await?;
 
     Ok(())
@@ -169,7 +169,9 @@ pub async fn flush_outbox(pool: &SqlitePool, account: &Account, relay: &RelayCli
     for (message_id, packet) in packets {
         match relay.send_packet(account, &packet).await {
             Ok(()) => {
-                remove(pool, &account.account_id, &message_id, "DeliveryMessage").await?;
+                let mut tx = pool.begin().await?;
+                remove(&mut tx, &account.account_id, &message_id, "DeliveryMessage").await?;
+                tx.commit().await?;
                 println!("Delivery confirm sent: {}", message_id);
             }
             Err(error) => {

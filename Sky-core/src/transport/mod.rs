@@ -200,12 +200,14 @@ pub async fn transporting_packet(
             Ok(())
         }
         "DeliveryMessage" => {
+            let mut tx = pool.begin().await?;
             let signed = confirm::decode_signed_delivery_confirm(&packet.payload)?;
             let verified = confirm::verify_signed_delivery_confirm(pool, &signed, account).await?;
             let delivery_message =
-                confirm::apply_delivery_confirm(pool, account, &verified).await?;
+                confirm::apply_delivery_confirm(&mut tx, account, &verified).await?;
             println!("Type: Delivery message");
             println!("message_id: {}", delivery_message.message_id);
+            tx.commit().await?;
             Ok(())
         }
 

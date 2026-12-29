@@ -318,12 +318,14 @@ async fn main() -> Result<()> {
                 println!("Usage: cargo run -- apply-confirm <encoded_confirm>");
                 return Ok(());
             }
+            let mut tx = pool.begin().await?;
             let encoded = &args[2];
             let signed = confirm::decode_signed_delivery_confirm(encoded)?;
             let verified =
                 confirm::verify_signed_delivery_confirm(&pool, &signed, &account).await?;
             println!("verified: {:?}", verified);
-            let messages = confirm::apply_delivery_confirm(&pool, &account, &verified).await?;
+            let messages = confirm::apply_delivery_confirm(&mut tx, &account, &verified).await?;
+            tx.commit().await?;
             println!("messages: {:?}", messages);
         }
         "history" => {
