@@ -92,5 +92,23 @@ pub async fn connect() -> Result<SqlitePool> {
     .execute(&pool)
     .await?;
 
+    sqlx::query(
+        r#"
+            CREATE TABLE IF NOT EXISTS outbox (
+                account_id TEXT NOT NULL,
+                message_id TEXT NOT NULL,
+                packet_type TEXT NOT NULL,
+                packet_json TEXT NOT NULL,
+                attempt_count INTEGER NOT NULL DEFAULT 0,
+                next_attempt_at INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (account_id, message_id, packet_type)
+            )
+        "#,
+    )
+    .execute(&pool)
+    .await?;
+
+    crate::outbox::migrate_delivery_outbox(&pool).await?;
+
     Ok(pool)
 }

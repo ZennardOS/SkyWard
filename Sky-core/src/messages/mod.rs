@@ -1,5 +1,3 @@
-use std::f32::consts::E;
-
 use crate::chats::Chat;
 use crate::cover::CoverMessage;
 use crate::identity::Account;
@@ -238,7 +236,7 @@ pub async fn incoming_message_saver(
 }
 
 pub async fn outgoing_message_saver(
-    pool: &SqlitePool,
+    tx: &mut Transaction<'_, Sqlite>,
     my_account: &Account,
     chat: &Chat,
     body: &str,
@@ -271,7 +269,7 @@ pub async fn outgoing_message_saver(
     .bind(body)
     .bind(delivery_state)
     .bind(&created_date)
-    .execute(pool)
+    .execute(&mut **tx)
     .await?;
 
     sqlx::query(
@@ -284,7 +282,7 @@ pub async fn outgoing_message_saver(
     .bind(&created_date)
     .bind(&chat.chat_id)
     .bind(&my_account.account_id)
-    .execute(pool)
+    .execute(&mut **tx)
     .await?;
 
     Ok(Message {

@@ -158,9 +158,11 @@ async fn main() -> Result<()> {
             let plaintext = args[3..].join(" ");
 
             let chat = chats::get_chat_by_id(&pool, &account, chat_id).await?;
+            let mut tx = pool.begin().await?;
 
             let messages =
-                messages::outgoing_message_saver(&pool, &account, &chat, &plaintext).await?;
+                messages::outgoing_message_saver(&mut tx, &account, &chat, &plaintext).await?;
+            tx.commit().await?;
 
             println!("Message was saved: ");
             println!("message id: {}", messages.message_id);
@@ -179,12 +181,13 @@ async fn main() -> Result<()> {
             let plaintext = args[3..].join(" ");
 
             let chat = chats::get_chat_by_id(&pool, &account, chat_id).await?;
-            let message =
-                messages::outgoing_message_saver(&pool, &account, &chat, &plaintext).await?;
 
-            let shared = identity::get_secret(&pool, &account, &message.peer_account_id).await?;
+            let shared = identity::get_secret(&pool, &account, &chat.peer_account_id).await?;
 
             let key = identity::get_message_key(&shared)?;
+            let mut tx = pool.begin().await?;
+            let message =
+                messages::outgoing_message_saver(&mut tx, &account, &chat, &plaintext).await?;
 
             let encrypted_body = cover::encrypt_message(&key, &message.body)?;
 
@@ -202,13 +205,23 @@ async fn main() -> Result<()> {
                 payload: encoded.clone(),
             };
 
-            // let packet_encoded = transport::encode_transport_packet(&packet)?;
-            relay.send_packet(&account, &packet).await?;
-            println!("Packet was sended to Sky-relay!");
+            outbox::enqueue(&mut tx, &account.account_id, &message.message_id, &packet).await?;
+            tx.commit().await?;
 
-            println!("Packet_id: {}", packet.packet_id);
+            println!("Message saved: {}", message.message_id);
+            println!("Packet queued: {}", packet.packet_id);
 
-            println!("Packed: {}", encoded);
+            match relay.send_packet(&account, &packet).await {
+                Ok(()) => {
+                    println!("Packet was sent to Sky-relay!");
+                }
+                Err(error) => {
+                    eprintln!("Outgoing message error: {}", error)
+                }
+            }
+        }
+        "retry" => {
+            outbox::flush_outgoing(&pool, &account, &relay).await?;
         }
         "unpack" => {
             if args.len() < 3 {
