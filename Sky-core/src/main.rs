@@ -211,14 +211,15 @@ async fn main() -> Result<()> {
             println!("Message saved: {}", message.message_id);
             println!("Packet queued: {}", packet.packet_id);
 
-            match relay.send_packet(&account, &packet).await {
-                Ok(()) => {
-                    println!("Packet was sent to Sky-relay!");
-                }
-                Err(error) => {
-                    eprintln!("Outgoing message error: {}", error)
-                }
-            }
+            // match relay.send_packet(&account, &packet).await {
+            //     Ok(()) => {
+            //         println!("Packet was sent to Sky-relay!");
+            //     }
+            //     Err(error) => {
+            //         eprintln!("Outgoing message error: {}", error)
+            //     }
+            // }
+            outbox::send_outgoing(&pool, &account, &relay, &message.message_id, &packet).await?;
         }
         "retry" => {
             outbox::flush_outgoing(&pool, &account, &relay).await?;

@@ -1,7 +1,10 @@
+use std::result;
+
 use anyhow::Result;
 use sqlx::{Sqlite, SqlitePool, Transaction};
 
 use crate::identity::Account;
+use crate::messages;
 use crate::transport::{RelayClient, TransportPacket};
 
 pub async fn migrate_delivery_outbox(pool: &SqlitePool) -> Result<()> {
@@ -94,7 +97,7 @@ pub async fn pending(
 }
 
 pub async fn retry(
-    pool: &SqlitePool,
+    tx: &mut Transaction<'_, Sqlite>,
     account_id: &str,
     message_id: &str,
     packet_type: &str,
@@ -112,7 +115,7 @@ pub async fn retry(
     .bind(account_id)
     .bind(message_id)
     .bind(packet_type)
-    .execute(pool)
+    .execute(&mut **tx)
     .await?;
 
     Ok(())
@@ -126,19 +129,40 @@ pub async fn flush_outgoing(
     let packets = pending(pool, &account.account_id, "message").await?;
 
     for (message_id, packet) in packets {
-        match relay.send_packet(account, &packet).await {
-            Ok(()) => {
-                retry(pool, &account.account_id, &message_id, "message", 300).await?;
-                println!("Outgoing message: {}", message_id);
-            }
-            Err(error) => {
-                retry(pool, &account.account_id, &message_id, "message", 15).await?;
-                eprintln!("Outgoing message error: {} | {}", message_id, error);
-                break;
-            }
+        let sent = send_outgoing(pool, account, relay, &message_id, &packet).await?;
+        if !sent {
+            break;
         }
     }
     Ok(())
+}
+
+pub async fn send_outgoing(
+    pool: &SqlitePool,
+    account: &Account,
+    relay: &RelayClient,
+    message_id: &str,
+    packet: &TransportPacket,
+) -> Result<bool> {
+    let result = relay.send_packet(account, packet).await;
+
+    let mut tx = pool.begin().await?;
+
+    match result {
+        Ok(()) => {
+            messages::mark_sent(&mut tx, &account.account_id, message_id).await?;
+            retry(&mut tx, &account.account_id, message_id, "message", 300).await?;
+            tx.commit().await?;
+            println!("Outgoing message: {}", message_id);
+            Ok(true)
+        }
+        Err(error) => {
+            retry(&mut tx, &account.account_id, message_id, "message", 15).await?;
+            tx.commit().await?;
+            eprintln!("Outgoing message error: {} | {}", message_id, error);
+            Ok(false)
+        }
+    }
 }
 
 pub async fn remove(

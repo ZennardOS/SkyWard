@@ -235,6 +235,25 @@ pub async fn incoming_message_saver(
     })
 }
 
+pub async fn mark_sent(
+    tx: &mut Transaction<'_, Sqlite>,
+    account_id: &str,
+    message_id: &str,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE messages
+        SET status = 'sent'
+        WHERE account_id = ? AND message_id = ? AND direction = 'outgoing' AND delivery_state = 'local'
+        ",
+    )
+    .bind(account_id)
+    .bind(message_id)
+    .execute(&mut **tx)
+    .await?;
+
+    Ok(())
+}
+
 pub async fn outgoing_message_saver(
     tx: &mut Transaction<'_, Sqlite>,
     my_account: &Account,
